@@ -1,4 +1,4 @@
-/* Forge LoRA Lite v1.0.0 — based on the maintained QuickPick fork. See LICENSE.md. */
+/* Forge LoRA Lite v1.0.1 — based on the maintained QuickPick fork. See LICENSE.md. */
 (function () {
   const EXT_ID = "lora-quickpick";
   const EXT_ID_IMG2IMG = "lora-quickpick-img2img";
@@ -450,9 +450,9 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     if(!document.getElementById('pl-info-css')) {
       const css=el('style',{id:'pl-info-css'});
       css.textContent=`#pl-info-overlay{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;font-family:inherit;font-size:13px;color:var(--pi-text)}
-      #pl-info-overlay *{box-sizing:border-box} #pl-info-overlay .pi-panel{width:min(850px,100%);max-height:92vh;display:flex;flex-direction:column;background:var(--pi-bg)!important;color:var(--pi-text)!important;border:1px solid var(--pi-border);border-radius:10px;overflow:hidden;box-shadow:0 12px 40px #0006;opacity:1!important}
+      #pl-info-overlay *{box-sizing:border-box} #pl-info-overlay .pi-panel{width:min(850px,100%);max-height:min(92vh,100%);display:flex;flex-direction:column;background:var(--pi-bg)!important;color:var(--pi-text)!important;border:1px solid var(--pi-border);border-radius:10px;overflow:hidden;box-shadow:0 12px 40px #0006;opacity:1!important}
       #pl-info-overlay .pi-head,#pl-info-overlay .pi-foot{display:flex;align-items:center;gap:8px;padding:12px 16px;flex-shrink:0} #pl-info-overlay .pi-head{border-bottom:1px solid var(--pi-border)} #pl-info-overlay .pi-foot{border-top:1px solid var(--pi-border);justify-content:flex-end;flex-wrap:wrap}
-      #pl-info-overlay .pi-title{font-size:17px;font-weight:650;flex:1;min-width:0;overflow-wrap:anywhere} #pl-info-overlay .pi-body{padding:16px;overflow:auto;min-height:0;display:grid;gap:14px}
+      #pl-info-overlay .pi-title{font-size:17px;font-weight:650;flex:1;min-width:0;overflow-wrap:anywhere} #pl-info-overlay .pi-body{flex:1 1 auto;padding:16px;overflow:auto;min-height:0;display:grid;gap:14px}
       #pl-info-overlay .pi-summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,220px);gap:16px;align-items:start} #pl-info-overlay .pi-preview{width:100%;height:265px;object-fit:contain;background:var(--pi-field);border:1px solid var(--pi-border);border-radius:7px;display:grid;place-items:center;overflow:hidden}
       #pl-info-overlay .pi-meta{display:grid;grid-template-columns:minmax(95px,36%) minmax(0,1fr);margin:0} #pl-info-overlay .pi-meta>*{padding:6px;border-bottom:1px solid var(--pi-border);overflow-wrap:anywhere;white-space:pre-wrap} #pl-info-overlay .pi-meta dt{color:var(--pi-muted)} #pl-info-overlay .pi-meta dd{margin:0}
       #pl-info-overlay .pi-label{display:flex;flex-direction:column;gap:5px;min-width:0;color:var(--pi-muted)} #pl-info-overlay input,#pl-info-overlay textarea,#pl-info-overlay .pi-description{width:100%;padding:8px;border:1px solid var(--pi-border);border-radius:5px;background:var(--pi-field)!important;color:var(--pi-text)!important;font:inherit;min-width:0} #pl-info-overlay textarea{resize:vertical;min-height:64px} #pl-info-overlay .pi-description{white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto}
@@ -465,7 +465,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     for(const [k,v] of Object.entries(palette))overlay.style.setProperty('--pi-'+k,v);
     const panel=el('section',{class:'pi-panel',role:'dialog','aria-modal':'true','aria-label':'LoRA information and settings'});
     const closeBtn=el('button',{type:'button','aria-label':'Close'},'×');
-    const head=el('header',{class:'pi-head'},el('div',{class:'pi-title'},item.name),closeBtn);
+    const head=el('div',{class:'pi-head'},el('div',{class:'pi-title'},item.name),closeBtn);
     const body=el('div',{class:'pi-body'},'Loading LoRA information…');
     const status=el('div',{class:'pi-status',role:'status'});
     const cancel=el('button',{type:'button'},'Cancel');
@@ -476,7 +476,8 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     closeBtn.onclick=cancel.onclick=close;
     overlay.addEventListener('pointerdown',e=>{if(e.target===overlay)close();});
     document.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();}else if(e.key==='Tab'){const fields=Array.from(panel.querySelectorAll('button:not(:disabled),input,textarea,video[controls]'));if(fields.length){const first=fields[0],last=fields[fields.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}}},{capture:true,signal:life.signal});
-    panel.append(head,body,el('footer',{class:'pi-foot'},status,cancel,save));overlay.append(panel);document.body.append(overlay);closeBtn.focus();
+    // Avoid native footer/header tags: Forge/Gradio can globally hide page footers.
+    panel.append(head,body,el('div',{class:'pi-foot',role:'group','aria-label':'Metadata actions'},status,cancel,save));overlay.append(panel);document.body.append(overlay);closeBtn.focus();
     async function request(url, options={}){
       const r=await fetch(url,{cache:'no-store',signal:life.signal,...options});
       const d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Request failed ('+r.status+')');return d;

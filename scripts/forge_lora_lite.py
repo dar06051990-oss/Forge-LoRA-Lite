@@ -1,4 +1,4 @@
-# Forge LoRA Lite v1.0.0 — retained QuickPick backend; see LICENSE.md.
+# Forge LoRA Lite v1.0.1 — retained QuickPick backend; see LICENSE.md.
 
 import os, json, shutil, math, struct, tempfile, threading
 from pydantic import BaseModel

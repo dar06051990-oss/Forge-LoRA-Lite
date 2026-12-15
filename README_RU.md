@@ -1,4 +1,4 @@
-# Forge LoRA Lite v1.0.0
+# Forge LoRA Lite v1.0.1
 
 **Компактный менеджер LoRA для Forge Neo.**
 

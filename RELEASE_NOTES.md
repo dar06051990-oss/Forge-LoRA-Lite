@@ -1,3 +1,9 @@
+# Forge LoRA Lite v1.0.1 (test patch)
+
+- Fix missing Save and Cancel buttons when host styles hide native HTML footer elements.
+- Keep metadata actions visible while the form scrolls, including compact viewports and LoRAs without training tags.
+- No changes to metadata formats, weight defaults, or storage. No automatic backups.
+
 # Forge LoRA Lite v1.0.0
 
 First public release, based on the tested Forge-PromptLoRA v0.1.9.
