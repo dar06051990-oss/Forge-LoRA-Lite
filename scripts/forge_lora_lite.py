@@ -1,6 +1,7 @@
-# Forge LoRA Lite v1.0.1 — retained QuickPick backend; see LICENSE.md.
+# Forge LoRA Lite v1.0.3 — retained QuickPick backend; see LICENSE.md.
 
-import os, json, shutil, math, struct, tempfile, threading
+import os, json, shutil, math, struct, tempfile, threading, time, hashlib, subprocess, io
+from collections import OrderedDict
 from pydantic import BaseModel
 from fastapi import HTTPException
 from typing import List
@@ -42,6 +43,7 @@ _lqp_logging.getLogger("asyncio").addFilter(_LQPAsyncio10054Filter())
 
 
 EXTS = ('.safetensors', '.pt', '.ckpt', '.bin')
+VIDEO_EXTS = ('.mp4', '.webm')
 PREVIEW_EXTS = ('.png', '.jpg', '.jpeg', '.webp', '.jxl', '.avif', '.heif', '.gif', '.mp4', '.webm')
 CANDIDATE_DIRNAMES = ['Lora','LoRA','LORAs','Loras','loras','lora']
 
@@ -267,13 +269,276 @@ def _info_model(key, name):
     return matches[0]
 
 
-def _info_preview(model):
-    base = os.path.splitext(model)[0]
-    for ext in PREVIEW_EXTS:
-        for suffix in ('', '.preview'):
-            path = base + suffix + ext
-            if os.path.isfile(path): return path
+def _info_preview(model, ext=None):
+    """Match only sidecars in the model's actual folder; prefer video in auto mode."""
+    folder, filename = os.path.split(model)
+    stem = os.path.splitext(filename)[0]
+    images = tuple(e for e in PREVIEW_EXTS if e not in VIDEO_EXTS)
+    extensions = images if ext == 'image' else (ext,) if ext else (*VIDEO_EXTS, *images)
+    variants = tuple(dict.fromkeys((stem, stem.replace(' ', '_'), stem.replace('_', ' '))))
+    # Case-sensitive exact matches first, then tolerate uppercase extensions and
+    # the usual case-insensitive preview names seen on Windows.
+    try:
+        entries = sorted(os.listdir(folder))
+    except OSError:
+        return None
+    by_lower = {}
+    for entry in entries:
+        by_lower.setdefault(entry.casefold(), entry)
+    for variant in variants:
+        for extension in extensions:
+            for marker in ('', '.preview'):
+                name = variant + marker + extension
+                for candidate in (name, by_lower.get(name.casefold())):
+                    if candidate:
+                        path = os.path.join(folder, candidate)
+                        if os.path.isfile(path):
+                            return path
     return None
+
+
+def _preview_kind(path):
+    if not path:
+        return None
+    return 'video' if os.path.splitext(path)[1].lower() in VIDEO_EXTS else 'image'
+
+
+def _preview_response(path):
+    from fastapi.responses import FileResponse
+    from mimetypes import guess_type
+    ext = os.path.splitext(path)[1].lower()
+    media_type = {'.mp4': 'video/mp4', '.webm': 'video/webm', '.jxl': 'image/jxl',
+                  '.avif': 'image/avif', '.heif': 'image/heif'}.get(ext) or guess_type(path)[0]
+    # Starlette's FileResponse supports range requests on current Forge versions.
+    return FileResponse(path, media_type=media_type, headers={'Cache-Control': 'private, max-age=604800'})
+
+
+# Small local thumbnails: use only known preview sidecars, never model weights.
+_THUMB_EDGE = 384
+_THUMB_FORMAT = 'webp384-v1'
+_THUMB_CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.preview-cache')
+_THUMB_CACHE_LIMIT = 256 * 1024 * 1024
+_THUMB_LOCKS = [threading.Lock() for _ in range(32)]
+_THUMB_SLOTS = threading.BoundedSemaphore(2)
+_THUMB_PRUNE_LOCK = threading.Lock()
+_thumb_last_prune = 0.0
+_PREVIEW_INDEX_LOCK = threading.RLock()
+_PREVIEW_INDEX = OrderedDict()
+
+
+def _preview_version(path):
+    try:
+        st = os.stat(path)
+        key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns,
+               st.st_ctime_ns, st.st_ino)
+        return hashlib.sha256(repr(key).encode('utf-8', 'surrogatepass')).hexdigest()[:32]
+    except OSError:
+        return None
+
+
+def _scan_preview_folder(folder):
+    # One directory scan for all LoRAs in a folder; no per-card directory walk,
+    # no safetensors headers read. Use the same preview naming precedence.
+    entries = {}
+    exact = {}
+    models = {}
+    with os.scandir(folder) as listing:
+        for entry in sorted(listing, key=lambda e: e.name):
+            stem, ext = os.path.splitext(entry.name)
+            ext = ext.lower()
+            if ext not in EXTS + PREVIEW_EXTS or not entry.is_file():
+                continue
+            if ext in EXTS:
+                models[stem] = models.get(stem, 0) + 1
+            else:
+                exact[entry.name] = entry.path
+                entries.setdefault(entry.name.casefold(), entry.path)
+    images = tuple(e for e in PREVIEW_EXTS if e not in VIDEO_EXTS)
+    def find(stem, extensions):
+        for variant in dict.fromkeys((stem, stem.replace(' ', '_'), stem.replace('_', ' '))):
+            for extension in extensions:
+                for marker in ('', '.preview'):
+                    name = variant + marker + extension
+                    path = exact.get(name) or entries.get(name.casefold())
+                    if path:
+                        return path
+        return None
+    records = {}
+    for stem, count in models.items():
+        if count != 1:
+            continue
+        media = find(stem, (*VIDEO_EXTS, *images))
+        if not media:
+            continue
+        kind = _preview_kind(media)
+        poster = find(stem, images) if kind == 'video' else media
+        media_version = _preview_version(media)
+        if not media_version:
+            continue
+        poster_version = _preview_version(poster) if poster else None
+        if not poster_version:
+            poster = None
+        version = hashlib.sha256((media_version + (poster_version or '') + _THUMB_FORMAT).encode()).hexdigest()[:32]
+        records[stem] = {'kind': kind, 'version': version, 'media': media, 'poster': poster}
+    return records
+
+
+def _preview_records(key, refresh=False):
+    folder = _folder_for_key(key)
+    if not folder:
+        raise HTTPException(404, 'LoRA folder not found')
+    now = time.monotonic()
+    with _PREVIEW_INDEX_LOCK:
+        cached = _PREVIEW_INDEX.get(folder)
+        if not refresh and cached and now - cached[0] < 30:
+            _PREVIEW_INDEX.move_to_end(folder)
+            return cached[1]
+    try:
+        records = _scan_preview_folder(folder)
+    except OSError:
+        raise HTTPException(404, 'LoRA folder not available')
+    with _PREVIEW_INDEX_LOCK:
+        _PREVIEW_INDEX[folder] = (time.monotonic(), records)
+        _PREVIEW_INDEX.move_to_end(folder)
+        while len(_PREVIEW_INDEX) > 64:
+            _PREVIEW_INDEX.popitem(last=False)
+    return records
+
+
+def _thumbnail_record(key, name, version):
+    if not name or name in ('.', '..') or any(c in name for c in ('/', chr(92), chr(0), ':')):
+        raise HTTPException(400, 'Invalid LoRA name')
+    record = _preview_records(key).get(name)
+    if not record or (version and version != record['version']):
+        record = _preview_records(key, refresh=True).get(name)
+    if not record:
+        raise HTTPException(404, 'Preview not found')
+    # Re-stat source files to avoid serving stale thumbnails under an old URL,
+    # even if a preview is replaced between the manifest and thumbnail request.
+    media_version = _preview_version(record['media'])
+    poster_version = _preview_version(record['poster']) if record['poster'] else None
+    current = hashlib.sha256(((media_version or '') + (poster_version or '') + _THUMB_FORMAT).encode()).hexdigest()[:32]
+    if not media_version or current != record['version']:
+        record = _preview_records(key, refresh=True).get(name)
+    if not record or (version and version != record['version']):
+        raise HTTPException(409, 'Preview changed; refresh the folder')
+    return record
+
+
+def _video_frame(path):
+    # FFmpeg is optional: never install or download a new executable.
+    executable = shutil.which('ffmpeg')
+    if not executable:
+        try:
+            import imageio_ffmpeg
+            executable = imageio_ffmpeg.get_ffmpeg_exe()
+        except (ImportError, OSError, RuntimeError):
+            return None
+    try:
+        result = subprocess.run(
+            [executable, '-nostdin', '-loglevel', 'error', '-threads', '1',
+             '-protocol_whitelist', 'file,pipe', '-i', path, '-map', '0:v:0', '-frames:v', '1',
+             '-vf', 'scale=384:384:force_original_aspect_ratio=decrease',
+             '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=True)
+        return result.stdout or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _make_thumbnail(record, dest):
+    from PIL import Image, ImageOps
+    def encode(source):
+        try:
+            with Image.open(source) as image:
+                if image.width * image.height > 64_000_000:
+                    return False
+                if image.format == 'JPEG':
+                    image.draft('RGB', (_THUMB_EDGE, _THUMB_EDGE))
+                image = ImageOps.exif_transpose(image)
+                image.thumbnail((_THUMB_EDGE, _THUMB_EDGE), Image.Resampling.LANCZOS)
+                if image.mode not in ('RGB', 'RGBA'):
+                    image = image.convert('RGBA' if 'transparency' in image.info else 'RGB')
+                image.save(dest, format='WEBP', quality=78, method=3)
+            return True
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return False
+    if record['poster'] and encode(record['poster']):
+        return True
+    if record['kind'] == 'video':
+        frame = _video_frame(record['media'])
+        if frame:
+            return encode(io.BytesIO(frame))
+    return False
+
+
+def _prune_thumbnail_cache():
+    global _thumb_last_prune
+    if not _THUMB_PRUNE_LOCK.acquire(blocking=False):
+        return
+    try:
+        now = time.monotonic()
+        if now - _thumb_last_prune < 30:
+            return
+        _thumb_last_prune = now
+        entries = []
+        with os.scandir(_THUMB_CACHE_DIR) as listing:
+            for entry in listing:
+                if entry.name.endswith('.webp') and entry.is_file(follow_symlinks=False):
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                        entries.append((st.st_mtime, st.st_size, entry.path))
+                    except OSError:
+                        continue
+        total = sum(item[1] for item in entries)
+        for _, size, path in sorted(entries):
+            if total <= _THUMB_CACHE_LIMIT:
+                break
+            try:
+                os.unlink(path)
+                total -= size
+            except OSError:
+                continue
+    except OSError:
+        pass
+    finally:
+        _THUMB_PRUNE_LOCK.release()
+
+
+def _thumbnail_file(record):
+    version = record['version']
+    target = os.path.join(_THUMB_CACHE_DIR, version + '.webp')
+    lock = _THUMB_LOCKS[int(version[:4], 16) % len(_THUMB_LOCKS)]
+    with lock:
+        if os.path.isfile(target):
+            return target
+        tmp = None
+        try:
+            os.makedirs(_THUMB_CACHE_DIR, exist_ok=True)
+            with _THUMB_SLOTS:
+                fd, tmp = tempfile.mkstemp(suffix='.tmp', dir=_THUMB_CACHE_DIR)
+                os.close(fd)
+                if not _make_thumbnail(record, tmp):
+                    return None
+                media_version = _preview_version(record['media'])
+                poster_version = _preview_version(record['poster']) if record['poster'] else None
+                actual = hashlib.sha256(((media_version or '') + (poster_version or '') + _THUMB_FORMAT).encode()).hexdigest()[:32]
+                if not media_version or actual != version:
+                    return None
+                os.replace(tmp, target)
+            _prune_thumbnail_cache()
+            return target if os.path.isfile(target) else None
+        except (OSError, ValueError, ImportError, RuntimeError):
+            # Unsupported or damaged image, read-only cache, missing WebP codec:
+            # the browser may still display the original or play the video.
+            return None
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
 
 def _lora_info(key, name):
@@ -297,7 +562,7 @@ def _lora_info(key, name):
             'activation_text': ', '.join(triggers), 'triggers': triggers,
             'preferred_weight': weight, 'negative_text': str(meta.get('negative text') or ''),
             'notes': str(meta.get('notes') or ''), 'tags': _training_tags(meta),
-            'preview': 'video' if preview and preview.lower().endswith(('.mp4','.webm')) else 'image' if preview else None}
+            'preview': _preview_kind(preview)}
 
 
 class LoraInfoEdit(BaseModel):
@@ -472,10 +737,38 @@ def _register(app: FastAPI):
 
     @app.get('/forge-promptlora-quickpick/info-preview')
     def info_preview_api(key: str = '', name: str = ''):
-        from fastapi.responses import FileResponse
         preview = _info_preview(_info_model(key, name))
         if not preview: raise HTTPException(404, 'Preview not found')
-        return FileResponse(preview)
+        return _preview_response(preview)
+
+    @app.get('/forge-promptlora-quickpick/preview-kind')
+    def preview_kind_api(key: str = '', name: str = ''):
+        preview = _info_preview(_info_model(key, name))
+        return {'kind': _preview_kind(preview)}
+
+    @app.get('/forge-promptlora-quickpick/catalog')
+    def catalog_api():
+        folders, triggers, prefs = _merge()
+        return {'folders':folders, 'triggers':triggers, 'prefs':prefs}
+
+    @app.get('/forge-promptlora-quickpick/preview-manifest')
+    def preview_manifest_api(key: str = ''):
+        from fastapi.responses import JSONResponse
+        records = _preview_records(key, refresh=True)
+        # Do not expose local filesystem paths.
+        return JSONResponse({name: {'kind':r['kind'], 'version':r['version']}
+                             for name, r in records.items()},
+                            headers={'Cache-Control': 'no-store'})
+
+    @app.get('/forge-promptlora-quickpick/thumbnail')
+    def thumbnail_api(key: str = '', name: str = '', v: str = ''):
+        from fastapi.responses import FileResponse
+        record = _thumbnail_record(key, name, v)
+        path = _thumbnail_file(record)
+        if not path:
+            raise HTTPException(404, 'Thumbnail unavailable')
+        cache = 'private, max-age=31536000, immutable' if v == record['version'] else 'no-store'
+        return FileResponse(path, media_type='image/webp', headers={'Cache-Control':cache})
 
     @app.get('/forge-promptlora-quickpick/list')
     def list_api():
@@ -546,78 +839,19 @@ def _register(app: FastAPI):
         return {"moved": moved}
 
     @app.get('/forge-promptlora-quickpick/preview')
-    def preview_api(key: str = "", name: str = "", ext: str = "png"):
-        from fastapi.responses import FileResponse
-        from fastapi import Response
+    def preview_api(key: str = "", name: str = "", ext: str = "png", v: str = ""):
         ext = (ext or "").lower()
-        if not name or ext not in {item.lstrip('.') for item in PREVIEW_EXTS}:
-            return Response(status_code=400)
-        roots = _get_lora_roots()
-        rel = key or ""
-        tag = None
-        if rel.startswith('['):
-            try:
-                end = rel.index(']')
-                tag = rel[1:end]
-                rel = rel[end+1:].lstrip('/')
-            except ValueError:
-                pass
-        rel = rel.replace('..','').strip('/').replace('\\','/')
-        def try_send(p):
-            if os.path.exists(p):
-                return FileResponse(p, headers={'Cache-Control':'public, max-age=604800'})
-            return None
-        def name_variants(stem):
-            yield stem
-            yield stem.replace(' ', '_')
-            yield stem.replace('_', ' ')
-        if rel:
-            for base in _get_lora_roots():
-                base_tag = os.path.basename(base) or os.path.basename(os.path.dirname(base))
-                if tag and base_tag != tag:
-                    continue
-                for nm in name_variants(name):
-                    # Support both Forge-style previews:
-                    #   model.png
-                    # and common sidecars:
-                    #   model.preview.png
-                    for suffix in ("", ".preview"):
-                        filename = f"{nm}{suffix}.{ext}"
-                        cand = os.path.join(base, rel, filename)
-                        hit = try_send(cand)
-                        if hit:
-                            return hit
+        if ext not in ('auto', 'image') and '.' + ext not in PREVIEW_EXTS:
+            raise HTTPException(400, 'Unsupported preview extension')
+        if ext == 'auto' and len(v) == 32 and all(c in '0123456789abcdef' for c in v):
+            # Gallery hover and image fallbacks already have a folder manifest.
+            return _preview_response(_thumbnail_record(key, name, v)['media'])
+        model = _info_model(key, name)
+        preview = _info_preview(model, None if ext == 'auto' else 'image' if ext == 'image' else '.' + ext)
+        if not preview:
+            raise HTTPException(404, 'Preview not found')
+        return _preview_response(preview)
 
-                        for alt in (filename.lower(), filename.upper()):
-                            hit = try_send(os.path.join(base, rel, alt))
-                            if hit:
-                                return hit
-        image_exts = {'.png', '.jpg', '.jpeg', '.webp'}
-        for base in _get_lora_roots():
-            base_depth = base.count(os.sep)
-            for cur, _, files in os.walk(base, followlinks=True):
-                if cur.count(os.sep) - base_depth > 6:
-                    continue
-                for nm in name_variants(name):
-                    accepted_stems = {nm.lower(), f"{nm}.preview".lower()}
-                    for f in files:
-                        stem, file_ext = os.path.splitext(f)
-                        if stem.lower() in accepted_stems and file_ext.lower() in image_exts:
-                            # Prefer the exact extension requested by the UI,
-                            # checking both model.ext and model.preview.ext.
-                            for suffix in ("", ".preview"):
-                                p1 = os.path.join(cur, f"{nm}{suffix}.{ext}")
-                                if os.path.exists(p1):
-                                    return FileResponse(
-                                        p1,
-                                        headers={'Cache-Control':'public, max-age=604800'}
-                                    )
-
-                            return FileResponse(
-                                os.path.join(cur, f),
-                                headers={'Cache-Control':'public, max-age=604800'}
-                            )
-        return Response(status_code=404)
 def on_app_started(_: gr.Blocks, app: FastAPI):
     _register(app)
 

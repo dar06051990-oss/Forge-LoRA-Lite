@@ -1,10 +1,18 @@
-# Forge LoRA Lite v1.0.1
+# Forge LoRA Lite v1.0.3
 
 **Compact LoRA manager integrated into Forge Neo.**
 
 [Русский README](README_RU.md) · [License](LICENSE.md)
 
 Select LoRAs directly below the prompt, browse folders and previews, adjust weights, synchronize activation text and edit local model metadata. Available in Txt2Img and Img2Img. No additional Python dependencies or changes to Forge core.
+
+## New in v1.0.3
+
+- The picker is always anchored immediately below the LoRA chip field and scrolls with the Forge page, never flips above or sticks to the viewport; selected list rows and gallery cards are highlighted. Clicking an active model again removes its prompt tag and associated triggers. Clicking a disabled chip's catalog item re-enables it. Separate Close button does not clear the prompt.
+- Visible gallery cards use 384-pixel WebP thumbnails, loaded with bounded concurrency. One preview manifest per folder per open picker, and a single catalog request replaces three independent metadata scans.
+- Video cards use an associated still or an optional FFmpeg first-frame thumbnail. The original video plays only on hover, and its load is stopped when the pointer leaves. If no decoder/still is available, a play indicator remains; the browser can still play supported originals on hover.
+- Local disk cache: `.preview-cache` inside the extension; automatic pruning targets 256 MiB. Source signatures invalidate cached previews on reopening the manager or refreshing the catalog. Initial thumbnails are generated on CPU; later requests reuse them. Original images/videos and model metadata are never modified. The cache directory may be deleted while Forge is closed. Unsupported images fall back to their originals. No additional installations are required; video-frame decoding uses an existing FFmpeg when available.
+- Retains earlier theme sync, favorites/folder restoration, presets and the default 1.0 weight fallback.
 
 ## Installation
 
@@ -40,10 +48,11 @@ Click the ⓘ button on a selected chip, list row, or preview card, or choose **
 
 The new dialog displays local preview media (image/video), filename, folder, size, base model, training date, dataset size, description and up to 200 training tags with combined frequencies when present in the metadata. Click a tag to add/remove it from Activation Text. Generate and copy a random prompt based on the training tags. Metadata is read locally from the safetensors JSON header and existing sidecars; no CivitAI network requests, model downloads, GPU loads or additional Python dependencies are required.
 
-Save updates `activation text`, `preferred weight`, `negative text` and `notes` in the same `<LoRA stem>.json` format used by ComfyUI-PromptLora. Other JSON fields and the model file are preserved. Empty activation text suppresses sidecar trigger fallback in Forge LoRA Lite; an empty preferred weight resets the Forge default to 1.0, while explicit zero is valid. Saved triggers and preferred weights affect future selections; saving does not silently rewrite the existing positive or negative prompt. Negative Prompt and Notes are saved as metadata only. Refresh the catalog in another running application to pick up saved changes. The node's own handling of empty fields, zero weights and competing `.sq_lora.json` metadata may differ.
+Save updates `activation text`, `preferred weight`, `negative text` and `notes` in the same `<LoRA stem>.json` format used by ComfyUI-PromptLora. Other JSON fields and the model file are preserved. Empty activation text suppresses sidecar trigger fallback in Forge LoRA Lite; an empty preferred weight resets the Forge default to 1.0, an explicit zero is stored unchanged but treated as the default 1.0 on new insertion. Zero in an existing prompt or preset is preserved. Saved triggers and preferred weights affect future selections; saving does not silently rewrite the existing positive or negative prompt. Negative Prompt and Notes are saved as metadata only. Refresh the catalog in another running application to pick up saved changes. The node's own handling of empty fields, zero weights and competing `.sq_lora.json` metadata may differ.
 
 The information editor uses the exact catalog folder and name for reading/saving. If two model files with different extensions have the same stem in one folder, editing is refused. The existing prompt-selection mechanism still uses its legacy LoRA-name mapping. The settings editor does not resolve duplicate aliases in Forge. Files are saved atomically with a temporary file removed on completion; no automatic backups or copies are created. Invalid existing JSON is not overwritten.
 
 ## Test scope
 
-12 backend tests using the actual FastAPI routes and temporary model fixtures cover metadata reads, safe saves, exact folder targeting, empty/zero settings, invalid input, preview routing and no backups. Chromium with a mock Forge host exercises the actual extension JavaScript: open, edit, save, cancel, tags, random prompt, new preferred weight and triggers, both tabs, light and dark styling. The release build passed these local checks. The browser test uses a mock Forge host; it is not a full integration or GPU-generation test. Individual custom themes and cross-application behavior may differ.
+The release workflow checks Python and JavaScript syntax, runs 19 FastAPI/backend tests and JavaScript state tests, and exercises the UI in headless Chromium using a mock Forge host. Tests cover prompt synchronization, selection, the row-relative manager, folder restoration, metadata and preview caching/routing. This is not a GPU-generation or exhaustive custom-theme test. The final manager behavior was also confirmed by testing in real Forge.
+

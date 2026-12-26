@@ -1,5 +1,6 @@
-/* Forge LoRA Lite v1.0.1 — based on the maintained QuickPick fork. See LICENSE.md. */
+/* Forge LoRA Lite v1.0.3 — based on the maintained QuickPick fork. See LICENSE.md. */
 (function () {
+  const VERSION = "1.0.3";
   const EXT_ID = "lora-quickpick";
   const EXT_ID_IMG2IMG = "lora-quickpick-img2img";
   window._lqpGetSelected = window._lqpGetSelected || {};
@@ -10,7 +11,61 @@
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const State = { folders: {}, triggers: {}, prefs: {} };
   window._lqpState = State;
+  const FAVORITES_FOLDER = "★ Favorites";
   const LS_KEYS = { favorites:"lqp-favorites", presets:"lqp-presets", lastFolder:"lqp-last-folder", searchAll:"lqp-scope-all" };
+
+  function initialWeight(raw) {
+    // Forge's default metadata weight 0 means no preferred weight for a NEW
+    // insertion. Loading a prompt or preset does not normalize its weights.
+    if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim())) return 1.0;
+    const value = Number(raw);
+    return Number.isFinite(value) && Math.abs(value) >= 0.005 ? clamp(value, WEIGHT_MIN, WEIGHT_MAX) : 1.0;
+  }
+  function catalogSelectionKey(selected,item){
+    const base=normalizeLoraName(item.name);
+    const full=normalizeLoraName(item.folder?`${item.folder}/${item.name}`:item.name);
+    const keys=Array.from(selected.keys());
+    return keys.find(n=>normalizeLoraName(n)===full)??keys.find(n=>normalizeLoraName(n)===base);
+  }
+  function catalogSelectionState(selected,item){
+    const key=catalogSelectionKey(selected,item);
+    if(key===undefined)return "none";
+    return selected.get(key).on===false?"disabled":"selected";
+  }
+  // Both list and gallery click the same row: second click removes an active
+  // model and its owned triggers. A manually disabled chip can be re-enabled.
+  function selectCatalogLora(selected,item,preferred){
+    const existing=catalogSelectionKey(selected,item);
+    if(existing===undefined){
+      selected.set(item.name,{w:initialWeight(preferred),on:true});
+      return item.name;
+    }
+    const current=selected.get(existing);
+    if(current.on!==false){
+      selected.delete(existing);
+      return existing;
+    }
+    current.on=true;
+    if(current.editable!==false&&(!Number.isFinite(current.w)||Math.abs(current.w)<0.005))current.w=1.0;
+    return existing;
+  }
+  function readLastFolder(){
+    try { return localStorage.getItem(LS_KEYS.lastFolder); } catch(_) { return null; }
+  }
+  function saveLastFolder(folder){
+    try { localStorage.setItem(LS_KEYS.lastFolder, folder); } catch(_) {}
+  }
+  function restoreFolder(folders, remembered, hasFavorites){
+    // Empty string is a real root folder, not an absent preference.
+    if (remembered !== null && folders.includes(remembered)) return remembered;
+    if (hasFavorites) return FAVORITES_FOLDER;
+    if (folders.includes("")) return "";
+    return folders.find(f=>f!==FAVORITES_FOLDER) ?? FAVORITES_FOLDER;
+  }
+  function setStyleValue(node,key,value,important=""){
+    if (node.style.getPropertyValue(key)!==value || node.style.getPropertyPriority(key)!==important)
+      node.style.setProperty(key,value,important);
+  }
 
   function el(tag, attrs = {}, ...children) {
     const e = document.createElement(tag);
@@ -48,6 +103,7 @@
       #${EXT_ID} .lqp-label{ font-size:.9rem; opacity:.85; margin:0 0 .25rem; }
       #${EXT_ID} .lqp-box{
         position: relative;
+        overflow-anchor:none;
         min-height:38px; display:block;
         padding:.35rem .6rem .35rem .6rem;
         border:1px solid var(--lqp-border); border-radius:.65rem;
@@ -84,9 +140,16 @@
         margin:0 0 .25rem .35rem;
         background: transparent;
       }
-      #${EXT_ID} .lqp-menu{ position:absolute; z-index:1000; left:0; right:auto; top: calc(100% + 6px); border:1px solid var(--lqp-border); border-radius:.65rem; background: var(--lqp-bg); display:flex; max-height:360px; overflow:hidden; box-shadow: 0 10px 28px var(--lqp-shadow); }
+      #${EXT_ID} .lqp-menu-anchor{ position:relative !important; display:block !important; width:100% !important; height:0 !important; min-height:0 !important; padding:0 !important; margin:0 !important; border:0 !important; overflow:visible !important; }
+      #${EXT_ID} .lqp-menu{ position:absolute !important; z-index:1000; left:0 !important; right:0 !important; top:6px !important; bottom:auto !important; width:auto !important; height:min(520px,calc(100vh - 16px)) !important; max-height:min(520px,calc(100vh - 16px)) !important; border:1px solid var(--lqp-border); border-radius:.65rem; background: var(--lqp-bg); display:flex; overflow:hidden; box-shadow: 0 10px 28px var(--lqp-shadow); }
       #${EXT_ID} .lqp-left{ width:260px; border-right:1px solid var(--lqp-border); overflow:auto; background: var(--lqp-bg); }
-      #${EXT_ID} .lqp-right{ flex:1 1 auto; display:flex; flex-direction:column; background: var(--lqp-bg); }
+      #${EXT_ID} .lqp-right{ flex:1 1 auto; min-width:0; min-height:0; display:flex; flex-direction:column; background: var(--lqp-bg); }
+      #${EXT_ID} .lqp-menu{ box-sizing:border-box; overscroll-behavior:contain; }
+      #${EXT_ID} .lqp-menu .lqp-top{ flex:0 0 auto; flex-wrap:wrap; min-width:0; }
+      #${EXT_ID} .lqp-menu .lqp-search{ min-width:0; }
+      #${EXT_ID} .lqp-menu .lqp-left{ flex:0 0 min(200px,32%); min-width:0; overscroll-behavior:contain; }
+      #${EXT_ID} .lqp-menu :is(.lqp-list,.lqp-grid){ flex:1 1 auto; min-height:0; max-height:none !important; box-sizing:border-box; overscroll-behavior:contain; overflow-anchor:none; }
+      #${EXT_ID} .lqp-menu [hidden]{ display:none !important; }
       #${EXT_ID} .lqp-top{ display:flex; gap:.4rem; padding:.4rem; border-bottom:1px solid var(--lqp-border); align-items:center; background: var(--lqp-bg); }
       #${EXT_ID} .lqp-search{ flex:1 1 auto; padding:.35rem .6rem; border:1px solid var(--lqp-border); border-radius:.5rem; background: var(--lqp-surface); color: var(--lqp-text); }
       #${EXT_ID} .lqp-all{ display:inline-flex; align-items:center; gap:.35rem; padding:.25rem .5rem; border:1px solid var(--lqp-border); border-radius:.5rem; background: var(--lqp-surface); }
@@ -100,6 +163,16 @@
       #${EXT_ID} .lqp-item[data-name] > .star{ margin:0; width:100%; text-align:center; justify-self:center; }
       #${EXT_ID} .lqp-item:hover, #${EXT_ID} .lqp-folder:hover{ background: var(--lqp-hover); }
       #${EXT_ID} .lqp-folder.active{ background: var(--lqp-active); }
+      #${EXT_ID} .lqp-menu{ --lqp-picked:#399df3; margin:0 !important; color:var(--lqp-text); }
+      #${EXT_ID} .lqp-close-menu{ flex:0 0 auto; align-self:center; font-size:1.15rem; line-height:1; padding:.35rem .65rem; margin:0; }
+      #${EXT_ID} .lqp-close-menu:hover{ background:var(--lqp-hover); }
+      #${EXT_ID} .lqp-item[data-picked="selected"]{ background:color-mix(in srgb,var(--lqp-picked) 20%,var(--lqp-bg)) !important; box-shadow:inset 3px 0 var(--lqp-picked); border-radius:.35rem; }
+      #${EXT_ID} .lqp-item[data-picked="disabled"]{ box-shadow:inset 3px 0 var(--lqp-border); opacity:.75; }
+      #${EXT_ID} .lqp-tile[data-picked="selected"]{ outline:2px solid var(--lqp-picked); outline-offset:-2px; }
+      #${EXT_ID} .lqp-tile[data-picked="selected"]::after{ content:"✓"; position:absolute; z-index:4; top:5px; left:50%; transform:translateX(-50%); background:var(--lqp-picked); color:#071827; border-radius:50%; width:1.35rem; height:1.35rem; display:grid; place-items:center; font-weight:800; pointer-events:none; }
+      #${EXT_ID} .lqp-tile[data-picked="selected"] .lqp-tile__caption{ background:color-mix(in srgb,var(--lqp-picked) 35%,var(--lqp-bg)) !important; }
+      #${EXT_ID} .lqp-tile[data-picked="disabled"]{ outline:2px dashed var(--lqp-border); outline-offset:-2px; }
+      #${EXT_ID} .lqp-video-mark{ position:absolute; inset:auto 0 2.9rem; z-index:2; margin:auto; width:1.7rem; height:1.7rem; display:grid; place-items:center; border-radius:50%; background:rgba(0,0,0,.7); color:#fff; font-size:.8rem; pointer-events:none; }
       #${EXT_ID} .star{ margin-left:.6rem; cursor:pointer; opacity:.9; }
       /* Presets menu (solid) */
       #${EXT_ID} .lqp-preset-menu{ position:absolute; z-index:1001; right:0; top: calc(100% + 6px); min-width:240px; border:1px solid var(--lqp-border); border-radius:.65rem; background: var(--lqp-bg) !important; box-shadow: 0 10px 28px var(--lqp-shadow); overflow:hidden; }
@@ -109,8 +182,8 @@
       #${EXT_ID} .lqp-preset-menu .row:hover{ background: var(--lqp-hover); }
       #${EXT_ID} .lqp-context-menu{
         position:fixed; z-index:1005; min-width:84px; padding:2px;
-        border:1px solid #3a4a60; border-radius:.4rem;
-        background:#172131 !important; opacity:1; box-shadow:0 8px 18px rgba(0,0,0,.5);
+        border:1px solid var(--lqp-border); border-radius:.4rem;
+        background:var(--lqp-bg) !important; opacity:1; box-shadow:0 8px 18px rgba(0,0,0,.5);
       }
       #${EXT_ID} .lqp-context-menu button{
         display:block; width:100%; padding:.24rem .42rem; border:0; border-radius:.25rem;
@@ -123,15 +196,15 @@
         background:rgba(0,0,0,.55);
       }
       #${EXT_ID} .lqp-confirm-dialog{
-        width:min(320px, calc(100vw - 32px)); padding:.85rem; border:1px solid #3a4a60;
-        border-radius:.55rem; background:#172131; color:var(--lqp-text); box-shadow:0 12px 30px rgba(0,0,0,.6);
+        width:min(320px, calc(100vw - 32px)); padding:.85rem; border:1px solid var(--lqp-border);
+        border-radius:.55rem; background:var(--lqp-bg); color:var(--lqp-text); box-shadow:0 12px 30px rgba(0,0,0,.6);
       }
       #${EXT_ID} .lqp-confirm-actions{ display:flex; justify-content:flex-end; gap:.45rem; margin-top:.8rem; }
       #${EXT_ID} .lqp-confirm-actions button{ padding:.3rem .65rem; border:1px solid var(--lqp-border); border-radius:.35rem; color:var(--lqp-text); background:var(--lqp-bg); cursor:pointer; }
       #${EXT_ID} .lqp-confirm-actions .lqp-confirm-yes{ background:#8b3030; border-color:#b74b4b; }
       #${EXT_ID} .lqp-move-dialog{ max-height:min(500px, calc(100vh - 32px)); display:flex; flex-direction:column; }
       #${EXT_ID} .lqp-move-title{ margin-bottom:.55rem; }
-      #${EXT_ID} .lqp-move-list{ overflow:auto; border:1px solid #3a4a60; border-radius:.35rem; }
+      #${EXT_ID} .lqp-move-list{ overflow:auto; border:1px solid var(--lqp-border); border-radius:.35rem; }
       #${EXT_ID} .lqp-move-list button{ display:block; width:100%; padding:.38rem .5rem; border:0; text-align:left; color:var(--lqp-text); background:transparent; cursor:pointer; }
       #${EXT_ID} .lqp-move-list button:hover{ background:var(--lqp-hover); }
       #${EXT_ID} .lqp-move-list button:disabled{ opacity:.45; cursor:default; }
@@ -181,7 +254,9 @@
   function readPresets(){ try{ return JSON.parse(localStorage.getItem(LS_KEYS.presets) || "{}"); }catch{ return {}; } }
   function writePresets(obj){ localStorage.setItem(LS_KEYS.presets, JSON.stringify(obj||{})); }
 
-  async function fetchJSON(url){ try{ const r = await fetch(url,{cache:"no-store"}); if(!r.ok) throw 0; return await r.json(); } catch{ return {}; } }
+  const previewRevision=Date.now();
+  let catalogRevision=0;
+  async function fetchJSON(url,strict=false){try{const r=await fetch(url,{cache:"no-store"});if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Invalid catalog');return data;}catch(e){if(strict)throw e;return {};}}
 
   async function copyText(text){
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
@@ -431,7 +506,7 @@ function plReconcile(text,selected,previous,caret,triggersFor,owned){
   }
   return {text,caret};
 }
-if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,plTriggerFields,plRemove,plInsert,plApplyEdits,plGroups,plRead,plSnapshot,plReconcile};
+if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,plTriggerFields,plRemove,plInsert,plApplyEdits,plGroups,plRead,plSnapshot,plReconcile,initialWeight,selectCatalogLora,catalogSelectionState,restoreFolder};
 
 
   // LoRA Lite metadata editor, independent from Forge's native LoRA page.
@@ -443,10 +518,22 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     const query = new URLSearchParams({key:item.folder || '',name:item.name});
     const endpoint = '/forge-promptlora-quickpick/info';
     const previousFocus = document.activeElement;
-    const source = getComputedStyle(wrapper);
-    const rgb = (source.getPropertyValue('--lqp-text') || source.color).match(/\d+(?:\.\d+)?/g)?.slice(0,3).map(Number);
-    const dark = !rgb || .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]>140;
-    const palette = dark ? {bg:'#20242d',field:'#161a22',text:'#f0f2f6',muted:'#b2bdcc',border:'#465267',accent:'#397ac9'} : {bg:'#f6f7fa',field:'#fff',text:'#182234',muted:'#526078',border:'#bac5d3',accent:'#2466b2'};
+    let dark=true;
+    function infoPalette(){
+      const source=getComputedStyle(wrapper);
+      const rgb=(source.getPropertyValue('--lqp-text')||source.color).match(/\d+(?:\.\d+)?/g)?.slice(0,3).map(Number);
+      dark=!rgb||.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]>140;
+      const palette=dark?{bg:'#20242d',field:'#161a22',text:'#f0f2f6',muted:'#b2bdcc',border:'#465267',accent:'#397ac9'}:{bg:'#f6f7fa',field:'#fff',text:'#182234',muted:'#526078',border:'#bac5d3',accent:'#2466b2'};
+      // Use Forge colors when Gradio supplies theme variables. Keep the
+      // neutral fallback for hosts without theme variables.
+      if(source.getPropertyValue('--body-text-color').trim()){
+        const bg=source.getPropertyValue('--lqp-bg').trim(),text=source.getPropertyValue('--lqp-text').trim(),border=source.getPropertyValue('--lqp-border').trim();
+        if(bg){palette.field=bg;palette.bg=bg;}
+        if(text){palette.text=text;palette.muted=text;}
+        if(border)palette.border=border;
+      }
+      return palette;
+    }
     if(!document.getElementById('pl-info-css')) {
       const css=el('style',{id:'pl-info-css'});
       css.textContent=`#pl-info-overlay{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;font-family:inherit;font-size:13px;color:var(--pi-text)}
@@ -462,7 +549,8 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       document.head.append(css);
     }
     const overlay=el('div',{id:'pl-info-overlay'});
-    for(const [k,v] of Object.entries(palette))overlay.style.setProperty('--pi-'+k,v);
+    function refreshInfoTheme(){for(const [k,v] of Object.entries(infoPalette()))setStyleValue(overlay,'--pi-'+k,v);}
+    refreshInfoTheme();
     const panel=el('section',{class:'pi-panel',role:'dialog','aria-modal':'true','aria-label':'LoRA information and settings'});
     const closeBtn=el('button',{type:'button','aria-label':'Close'},'×');
     const head=el('div',{class:'pi-head'},el('div',{class:'pi-title'},item.name),closeBtn);
@@ -472,12 +560,12 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     const save=el('button',{type:'button',class:'pi-primary',disabled:'disabled'},'Save');
     let saving=false;
     function close(){if(saving)return;life.abort();for(const video of overlay.querySelectorAll('video')){video.pause();video.removeAttribute('src');video.load();}overlay.remove();if(infoDialog?.close===close)infoDialog=null;if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});}
-    infoDialog={close};
+    infoDialog={close,wrapper,refreshTheme:refreshInfoTheme};
     closeBtn.onclick=cancel.onclick=close;
     overlay.addEventListener('pointerdown',e=>{if(e.target===overlay)close();});
-    document.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();}else if(e.key==='Tab'){const fields=Array.from(panel.querySelectorAll('button:not(:disabled),input,textarea,video[controls]'));if(fields.length){const first=fields[0],last=fields[fields.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}}},{capture:true,signal:life.signal});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();}else if(e.key==='Tab'){const fields=Array.from(panel.querySelectorAll('button:not(:disabled),input,textarea,video[controls]'));if(fields.length){const first=fields[0],last=fields[fields.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus({preventScroll:true});}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus({preventScroll:true});}}}},{capture:true,signal:life.signal});
     // Avoid native footer/header tags: Forge/Gradio can globally hide page footers.
-    panel.append(head,body,el('div',{class:'pi-foot',role:'group','aria-label':'Metadata actions'},status,cancel,save));overlay.append(panel);document.body.append(overlay);closeBtn.focus();
+    panel.append(head,body,el('div',{class:'pi-foot',role:'group','aria-label':'Metadata actions'},status,cancel,save));overlay.append(panel);document.body.append(overlay);closeBtn.focus({preventScroll:true});
     async function request(url, options={}){
       const r=await fetch(url,{cache:'no-store',signal:life.signal,...options});
       const d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Request failed ('+r.status+')');return d;
@@ -492,7 +580,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       const info=el('div',{},meta);
       if(data.description){info.append(el('div',{style:{fontWeight:'600',margin:'10px 0 5px'}},'Description'),el('div',{class:'pi-description'},String(data.description).replace(/<[^>]*>/g,' ').trim()));}
       const preview=el('div',{class:'pi-preview'},'No preview');
-      if(data.preview){const url='/forge-promptlora-quickpick/info-preview?'+query;const media=data.preview==='video'?el('video',{src:url,controls:'',muted:'',loop:'',preload:'metadata',style:{width:'100%',height:'100%',objectFit:'contain'}}):el('img',{src:url,alt:item.name,style:{width:'100%',height:'100%',objectFit:'contain'}});media.onerror=()=>preview.replaceChildren(document.createTextNode('Preview unavailable'));preview.replaceChildren(media);}
+      if(data.preview){const url='/forge-promptlora-quickpick/info-preview?'+query+'&v='+(window._lqpImgVer||previewRevision);const media=data.preview==='video'?el('video',{src:url,controls:'',muted:'',loop:'',preload:'metadata',style:{width:'100%',height:'100%',objectFit:'contain'}}):el('img',{src:url,alt:item.name,style:{width:'100%',height:'100%',objectFit:'contain'}});if(media.tagName==='VIDEO'){media.muted=true;media.defaultMuted=true;media.playsInline=true;}media.onerror=()=>preview.replaceChildren(document.createTextNode('Preview unavailable'));preview.replaceChildren(media);}
       body.append(el('div',{class:'pi-summary'},info,preview));
       function field(label,tag,value,attrs={}){const input=el(tag,attrs);input.value=value??'';body.append(el('label',{class:'pi-label'},label,input));return input;}
       const activation=field('Activation Text','textarea',data.activation_text,{rows:2,'data-field':'activation'});
@@ -530,17 +618,26 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     ensureStyles();
     const wrapper = el("div", { id: rootId });
     const tabForTheme = (rootId === EXT_ID_IMG2IMG) ? "img2img" : "txt2img";
-    const label = el("div", { class: "lqp-label" }, "LoRA Lite");
+    const label = el("div", { class: "lqp-label", title: "Forge LoRA Lite v"+VERSION }, "LoRA Lite");
+    wrapper.dataset.lqpVersion=VERSION;
+    window._lqpVersion=VERSION;
     const box = el("div", { class: "lqp-box", tabindex: "0" });
     const placeholder = el("span", { class: "lqp-placeholder" }, "Select LoRA");
     box.append(placeholder);
-    wrapper.append(label, box);
+    const menuAnchor=el("div",{class:"lqp-menu-anchor"});
+    wrapper.append(label, box, menuAnchor);
 
     let menu = null;
     let presetMenu = null;
     let contextMenu = null;
     let refreshMenuData = null;
+    let updateMenuSelection = null;
     const selected = new Map();
+    let lastCatalogName=null;
+    let lastCatalogAction=null;
+    function updateSelectionDiagnostic(){
+      if(lastCatalogAction)lastCatalogAction.observedWeight=selected.get(lastCatalogName)?.w??null;
+    }
     // Prompt is authoritative. Disabled chips are explicitly retained only
     // until the user edits/replaces the prompt outside this panel.
     let lastPromptCaret = null;
@@ -570,6 +667,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       }
       selected.clear();for(const [name,obj] of plRead(text))selected.set(name,obj);
       previous=plSnapshot(selected);lastText=text;
+      updateSelectionDiagnostic();
       if(redraw)renderBox(false);
       return true;
     }
@@ -595,6 +693,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       for(const [k,v] of order){if(active.has(k)){selected.set(k,active.get(k));active.delete(k);}else if(v.on===false)selected.set(k,v);}
       for(const [k,v] of active)selected.set(k,v);
       previous=plSnapshot(selected);
+      updateSelectionDiagnostic();
     }
     function triggersFor(name){
       if(Object.hasOwn(State.triggers,name))return State.triggers[name]||[];
@@ -611,15 +710,19 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       return Object.entries(State.folders).some(([folder,names])=>names.some(v=>normalizeLoraName(v)===n||normalizeLoraName(folder?`${folder}/${v}`:v)===n));
     }
     let pollTimer=setInterval(()=>{
-      if(!wrapper.isConnected){clearInterval(pollTimer);renderAbort.abort();return;}
+      if(!wrapper.isConnected){clearInterval(pollTimer);renderAbort.abort();closeMenu();themeLife.abort();wrapper._lqpThemeObserver?.disconnect();if(themeSyncRAF)cancelAnimationFrame(themeSyncRAF);return;}
       syncFromPrompt();
+      // CSSOM changes and styles in Gradio's shadow root need not produce a
+      // DOM mutation. The existing lightweight poll catches these too.
+      if(!document.hidden && wrapper.getClientRects().length)syncThemeVars();
+      else if(!wrapper.getClientRects().length)closeMenu();
     },300);
 
-    let lastFolder = localStorage.getItem(LS_KEYS.lastFolder) || "";
     let favorites = getFavorites();
     let presets = readPresets();
     let dragName = null;
     let themeSyncRAF = 0;
+    const themeLife = new AbortController();
 
     function closeContextMenu(){
       if (contextMenu) contextMenu.remove();
@@ -660,7 +763,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       dialog.append(question, actions);
       overlay.append(dialog);
       wrapper.append(overlay);
-      no.focus();
+      no.focus({preventScroll:true});
     }
 
     function openMoveDialog(item){
@@ -707,7 +810,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       dialog.append(title, list, actions);
       overlay.append(dialog);
       wrapper.append(overlay);
-      cancel.focus();
+      cancel.focus({preventScroll:true});
     }
 
     function openContextMenu(event, item){
@@ -740,27 +843,42 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
 
     function syncThemeVars(){
       try{
-        const ta = qs(`#${tabForTheme}_prompt textarea`) || qs(`#${tabForTheme}_neg_prompt textarea`) || qs("textarea");
-        const genBtn = qs(`#${tabForTheme}_generate`) || qs("button");
-        const panel = findPromptContainerFrom(ta) || findPromptContainerFrom(genBtn) || app();
-        const sInput = getComputedStyle(ta || panel);
-        const sBtn = getComputedStyle(genBtn || ta || panel);
-        const sPanel = getComputedStyle(panel);
-
-        const bg = sInput.backgroundColor || sPanel.backgroundColor;
-        const surface = sBtn.backgroundColor || sInput.backgroundColor || sPanel.backgroundColor;
-        const text = sInput.color || sPanel.color;
-        const border = sInput.borderColor || sBtn.borderColor || sPanel.borderColor;
-
-        if (bg) wrapper.style.setProperty("--lqp-bg", bg);
-        if (surface) wrapper.style.setProperty("--lqp-surface", surface);
-        if (text) wrapper.style.setProperty("--lqp-text", text);
-        if (border && border !== "initial" && border !== "rgba(0, 0, 0, 0)" && border !== "transparent") wrapper.style.setProperty("--lqp-border", border);
+        const ta = qs(`#${tabForTheme}_prompt textarea`) || qs(`#${tabForTheme}_neg_prompt textarea`);
+        if(!ta)return;
+        const genBtn = qs(`#${tabForTheme}_generate`);
+        const panel = findPromptContainerFrom(ta) || ta.parentElement;
+        const input = getComputedStyle(ta), btn=getComputedStyle(genBtn || ta), host=getComputedStyle(panel);
+        const text=input.color || host.color;
+        const isTransparent=c=>!c || c==='transparent' || c==='initial' || /^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(c);
+        const firstSolid=(...colors)=>colors.find(c=>!isTransparent(c));
+        const cssColor=(...vars)=>{
+          // Resolve CSS variables (including color-mix and nested var()) via
+          // an actual computed color. The probe never affects the page layout.
+          const probe=themeProbe || (themeProbe=el('span',{style:{position:'absolute',width:'0',height:'0',visibility:'hidden',pointerEvents:'none'}}));
+          if(!probe.isConnected)wrapper.append(probe);
+          for(const name of vars){
+            if(!host.getPropertyValue(name).trim()&&!input.getPropertyValue(name).trim())continue;
+            const value=host.getPropertyValue(name).trim()||input.getPropertyValue(name).trim();
+            probe.style.color='transparent';probe.style.color=value;
+            const resolved=getComputedStyle(probe).color;
+            if(!isTransparent(resolved))return resolved;
+          }
+          return '';
+        };
+        const colors=text?.match(/\d+(?:\.\d+)?/g)?.slice(0,3).map(Number);
+        const dark=!colors || .2126*colors[0]+.7152*colors[1]+.0722*colors[2]>140;
+        const bg=firstSolid(input.backgroundColor)||firstSolid(cssColor('--input-background-fill','--background-fill-secondary'),host.backgroundColor,dark?'#1f1f1f':'#ffffff');
+        const surface=firstSolid(btn.backgroundColor)||firstSolid(cssColor('--background-fill-primary','--background-fill-secondary'),bg);
+        const border=firstSolid(input.borderTopColor,btn.borderTopColor)||firstSolid(cssColor('--border-color-primary','--input-border-color'),dark?'#444':'#ccc');
+        let changed=false;
+        for(const [key,value] of Object.entries({bg,surface,text,border}))if(value&&wrapper.style.getPropertyValue('--lqp-'+key)!==value){setStyleValue(wrapper,'--lqp-'+key,value);changed=true;}
+        if(changed){wrapper._plWeightClose?.refreshTheme?.();if(infoDialog?.wrapper===wrapper)infoDialog.refreshTheme();}
       } catch(_){}
     }
+    let themeProbe=null;
     function scheduleThemeSync(){
-      if (themeSyncRAF) return;
-      themeSyncRAF = requestAnimationFrame(() => { themeSyncRAF = 0; syncThemeVars(); });
+      if (themeSyncRAF || themeLife.signal.aborted) return;
+      themeSyncRAF = requestAnimationFrame(() => { themeSyncRAF = 0; if(wrapper.isConnected)syncThemeVars(); });
     }
 
     function renderBox(apply=true) {
@@ -846,6 +964,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       if (!selected.size) {
         box.append(el("span", { class: "lqp-placeholder" }, "Select LoRA"));
       } else {
+        const known = Object.entries(State.folders).flatMap(([folder,names])=>names.map(n=>({folder,name:n})));
         Array.from(selected).forEach(([name, obj]) => {
           const w = (obj && typeof obj.w === "number") ? clamp(obj.w, WEIGHT_MIN, WEIGHT_MAX) : 1.0;
           const on = (obj && typeof obj.on === "boolean") ? obj.on : true;
@@ -926,35 +1045,38 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
                 const [r,g,b]=ctx.getImageData(0,0,1,1).data;
                 return `rgb(${r}, ${g}, ${b})`;
               }
-              const surface=getComputedStyle(pop).backgroundColor;
-              const field=getComputedStyle(input).backgroundColor;
-              const foreground=getComputedStyle(pop).color;
-              let panelColor='#20242e',fieldColor='#161a22';
-              if(ctx){
-                const [r,g,b]=sample(foreground);
-                const luminance=.2126*r+.7152*g+.0722*b;
-                const neutral=luminance>140?'#20242e':'#f5f6f8';
-                const themeBase=solid(field,neutral);
-                panelColor=solid(surface,themeBase);
-                fieldColor=solid(field,panelColor);
-              }else{
-                // Rare canvas-unavailable case: a solid fallback still works.
-                const rgb=foreground.match(/\d+(?:\.\d+)?/g)?.slice(0,3).map(Number);
-                if(rgb&&(.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2])<=140){panelColor='#f5f6f8';fieldColor='#fff';}
+              function refreshPopoverTheme(){
+                const styles=getComputedStyle(wrapper);
+                const surface=styles.getPropertyValue('--lqp-surface').trim()||getComputedStyle(pop).backgroundColor;
+                const field=styles.getPropertyValue('--lqp-bg').trim()||getComputedStyle(input).backgroundColor;
+                const foreground=styles.getPropertyValue('--lqp-text').trim()||getComputedStyle(pop).color;
+                let panelColor='#20242e',fieldColor='#161a22';
+                if(ctx){
+                  const [r,g,b]=sample(foreground);
+                  const luminance=.2126*r+.7152*g+.0722*b;
+                  const neutral=luminance>140?'#20242e':'#f5f6f8';
+                  const themeBase=solid(field,neutral);
+                  panelColor=solid(surface,themeBase);
+                  fieldColor=solid(field,panelColor);
+                }else{
+                  const rgb=foreground.match(/\d+(?:\.\d+)?/g)?.slice(0,3).map(Number);
+                  if(rgb&&(.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2])<=140){panelColor='#f5f6f8';fieldColor='#fff';}
+                }
+                pop.style.setProperty('background',panelColor,'important');
+                pop.style.setProperty('opacity','1','important');
+                input.style.setProperty('background',fieldColor,'important');
               }
-              pop.style.setProperty('background',panelColor,'important');
-              pop.style.setProperty('opacity','1','important');
-              input.style.setProperty('background',fieldColor,'important');
+              close.refreshTheme=refreshPopoverTheme;refreshPopoverTheme();
               button.setAttribute('aria-expanded','true');refresh();
               const position=()=>{const r=button.getBoundingClientRect(),h=pop.offsetHeight,w=pop.offsetWidth;pop.style.left=Math.max(8,Math.min(r.left,window.innerWidth-w-8))+'px';pop.style.top=Math.max(8,Math.min(r.bottom+6+h<=window.innerHeight?r.bottom+6:r.top-h-6,window.innerHeight-h-8))+'px';};
               position();window.addEventListener('resize',position,opts);window.addEventListener('scroll',position,{capture:true,...opts});
               input.addEventListener('input',()=>{dirty=true;},opts);
               input.addEventListener('change',commit,opts);
-              input.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();commit();}else if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();close(false);button.focus();}},opts);
+              input.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();commit();}else if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();close(false);button.focus({preventScroll:true});}},opts);
               slider.addEventListener('input',()=>change(slider.value),opts);
               pop.addEventListener('pointerdown',ev=>ev.stopPropagation(),opts);
               pop.addEventListener('click',ev=>ev.stopPropagation(),opts);
-              pop.addEventListener('keydown',ev=>{if(ev.key==='Escape'){ev.stopPropagation();close(false);button.focus();}},opts);
+              pop.addEventListener('keydown',ev=>{if(ev.key==='Escape'){ev.stopPropagation();close(false);button.focus({preventScroll:true});}},opts);
               document.addEventListener('pointerdown',ev=>{const path=ev.composedPath();if(!path.includes(pop)&&!path.includes(button))close();},{capture:true,...opts});
               input.focus({preventScroll:true});input.select();
             }
@@ -992,7 +1114,6 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
           });
 
           chip.append(chk, nm, wt);
-          const known = Object.entries(State.folders).flatMap(([folder,names])=>names.map(n=>({folder,name:n})));
           const norm=normalizeLoraName(name);
           const exact=known.filter(it=>normalizeLoraName(it.folder?`${it.folder}/${it.name}`:it.name)===norm);
           const base=known.filter(it=>normalizeLoraName(it.name)===norm);
@@ -1006,9 +1127,14 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
           box.append(chip);
         });
       }
+      updateMenuSelection?.();
     }
 
-    function closeMenu() { const m = wrapper.querySelector(".lqp-menu"); if (m) m.remove(); }
+    function closeMenu() {
+      const m = wrapper.querySelector(".lqp-menu");
+      if(m){m._lqpDispose?.();m.remove();}
+      closeContextMenu();
+    }
     function closePresetMenu() { const m = wrapper.querySelector(".lqp-preset-menu"); if (m) m.remove(); }
 
     function openPresetMenu(anchor){
@@ -1056,6 +1182,19 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       syncThemeVars();
       if (wrapper.querySelector(".lqp-menu")) return;
       const menu = el("div", { class: "lqp-menu" });
+      const life=new AbortController(), opts={signal:life.signal};
+      let gridLife=null, mediaObserver=null;
+      const manifestPromises=new Map();
+      function clearGrid(){
+        gridLife?.abort();gridLife=null;mediaObserver?.disconnect();mediaObserver=null;
+        for(const video of grid.querySelectorAll('video')){video.pause();video.removeAttribute('src');video.load();}
+        for(const image of grid.querySelectorAll('img'))image.removeAttribute('src');
+        grid.replaceChildren();
+      }
+      menu._lqpDispose=()=>{life.abort();clearGrid();manifestPromises.clear();if(refreshMenuData===refreshCurrent)refreshMenuData=null;if(updateMenuSelection===refreshPicked)updateMenuSelection=null;};
+      function refreshCurrent(){return refreshNow(refreshBtn);}
+      // Keep the popup immediately beneath the chip field in page coordinates.
+      // Its normal-flow anchor moves with the field when chips wrap or Forge scrolls.
       const left = el("div", { class: "lqp-left" });
       const right = el("div", { class: "lqp-right" });
       const top = el("div", { class: "lqp-top" });
@@ -1069,7 +1208,9 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
         el("span", {}, "everywhere")
       );
 
-      const refreshBtn = el("button", { class: "lqp-refresh", title: "Refresh list (without UI reload)" }, "⟳");
+      const refreshBtn = el("button", { class: "lqp-refresh", type:"button", title: "Refresh list (without UI reload)" }, "⟳");
+      const closeBtn = el("button", {class:"lqp-btn lqp-close-menu",type:"button",title:"Close LoRA manager","aria-label":"Close LoRA manager"}, "×");
+      closeBtn.addEventListener("click",e=>{e.stopPropagation();closeMenu();box.focus({preventScroll:true});},opts);
 
       top.append(search, allToggle, refreshBtn);
       // --- Grid mode controls ---
@@ -1084,7 +1225,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       #lora-quickpick .lqp-tile{ position:relative; aspect-ratio:1/1; border:1px solid var(--lqp-border); border-radius:.6rem; overflow:hidden; display:flex; align-items=end; justify-content:center; background:var(--lqp-surface); }
       #lora-quickpick .lqp-tile__img{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
       #lora-quickpick .lqp-tile__caption{ position:relative; z-index:1; padding:.35rem .5rem; background:var(--lqp-overlay); width:100%; text-align:center; font-size:.85rem; color:var(--lqp-text); }
-      #lora-quickpick .lqp-tile--empty{ background:#0B0F19; }
+      #lora-quickpick .lqp-tile--empty{ background:var(--lqp-surface); }
       
       /* layout robustness */
       #lora-quickpick .lqp-grid{ align-content:start; }
@@ -1169,7 +1310,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       const btnM = el('button', { class:'lqp-btn lqp-size-btn', title:'5 per row', type:'button' }, 'M');
       const btnL = el('button', { class:'lqp-btn lqp-size-btn', title:'4 per row', type:'button' }, 'L');
       modeBar.append(btnList, btnGrid, btnS, btnM, btnL);
-      top.append(modeBar);
+      top.append(modeBar,closeBtn);
 
       const list = el("div", { class: "lqp-list" });
       const grid = el('div', { class:'lqp-grid lqp-grid--m' }); grid.style.display='none';
@@ -1177,100 +1318,190 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       const MODE_KEY='lqp:view', SIZE_KEY='lqp:size';
       let viewMode=localStorage.getItem(MODE_KEY)||'list';
       let viewSize=localStorage.getItem(SIZE_KEY)||'m';
-      function applyMode(){ list.style.display=(viewMode==='list')?'':'none'; grid.style.display=(viewMode==='grid')?'':'none'; btnList.classList.toggle('is-active',viewMode==='list'); btnGrid.classList.toggle('is-active',viewMode==='grid'); }
+      function applyMode(){
+        list.hidden=viewMode!=='list';grid.hidden=viewMode!=='grid';
+        list.style.display=viewMode==='list'?'':'none';
+        grid.style.display=viewMode==='grid'?'':'none';
+        btnList.classList.toggle('is-active',viewMode==='list');btnGrid.classList.toggle('is-active',viewMode==='grid');
+      }
       function applySize(){ grid.classList.remove('lqp-grid--s','lqp-grid--m','lqp-grid--l'); grid.classList.add('lqp-grid--'+viewSize); btnS.classList.toggle('is-active',viewSize==='s'); btnM.classList.toggle('is-active',viewSize==='m'); btnL.classList.toggle('is-active',viewSize==='l'); }
 
-      function rebuildGrid(){
-        const prevScroll = grid.scrollTop;          // <--- keep current scroll
-        grid.replaceChildren();
-        const rows = list.querySelectorAll('.lqp-item');
-        rows.forEach((r)=>{
-          const name = r.dataset.name || (r.querySelector('span')?.textContent.trim() || (r.textContent||'').trim());
-          const key  = r.dataset.folder || '';
-          const favKey = `${key}::${name}`;
-          const isFav = favorites.includes(favKey);
-          const enc = encodeURIComponent; const base = `/forge-promptlora-quickpick/preview?name=${enc(name)}${key?`&key=${enc(key)}`:''}`;
-          const v = (window._lqpImgVer || Date.now());
-          const cands = ["png", "jpg", "jpeg", "webp", "jxl", "avif", "heif", "gif"].map(ext => base+`&ext=${ext}&v=${v}`);
-          const tile = el('button', { class:'lqp-tile', type:'button', title:name });
-          const img = new Image(); img.className='lqp-tile__img'; let i=0; img.onerror=()=>{ if(i<cands.length) img.src=cands[i++]; else { img.remove(); tile.classList.add('lqp-tile--empty'); } }; img.onload=()=>{}; img.src=cands[i++];
-          const cap = el('div', { class:'lqp-tile__caption' }, name);
-          const star = el('span', { class:'star', title:'Add to favorites / remove' }, isFav ? '★' : '☆');
-          star.addEventListener('click', (e)=>{
-            e.stopPropagation();
-            const k = favKey;
-            const idx = favorites.indexOf(k);
-            if (idx >= 0) favorites.splice(idx, 1); else favorites.unshift(k);
-            syncFavorites();
-            const on = favorites.includes(k);
-            star.textContent = on ? '★' : '☆';
-            const listStar = r.querySelector('.star');
-            if (listStar) listStar.textContent = on ? '★' : '☆';
-          });
-          tile.addEventListener('click', ()=> r.click());
-          tile.addEventListener('contextmenu', (event) => openContextMenu(event, { name, folder:key }));
-          const info = createInfoButton('lqp-tile-info');
-          info.addEventListener('click',e=>{e.stopPropagation();openLoraInfo({name,folder:key},wrapper,refreshMenuData);});
-          tile.style.position='relative';tile.append(img, cap, star, info);
-          grid.appendChild(tile);
-        });
-        grid.scrollTop = prevScroll;                // <--- and restore it
+      function folderManifest(key){
+        let pending=manifestPromises.get(key);
+        if(!pending){
+          const query=new URLSearchParams({key});
+          pending=fetch('/forge-promptlora-quickpick/preview-manifest?'+query,{cache:'no-store',signal:life.signal})
+            .then(r=>{if(!r.ok)throw Error('Preview manifest unavailable');return r.json();})
+            .catch(error=>{if(manifestPromises.get(key)===pending)manifestPromises.delete(key);throw error;});
+          manifestPromises.set(key,pending);
+        }
+        return pending;
       }
 
-      btnList.onclick=()=>{viewMode='list'; localStorage.setItem(MODE_KEY,'list'); applyMode();};
-      btnGrid.onclick=()=>{viewMode='grid'; localStorage.setItem(MODE_KEY,'grid'); applyMode(); rebuildGrid();};
-      btnS.onclick=()=>{viewSize='s'; localStorage.setItem(SIZE_KEY,'s'); applySize();};
-      btnM.onclick=()=>{viewSize='m'; localStorage.setItem(SIZE_KEY,'m'); applySize();};
-      btnL.onclick=()=>{viewSize='l'; localStorage.setItem(SIZE_KEY,'l'); applySize();};
-      if(!['list','grid'].includes(viewMode)) viewMode='list'; if(!['s','m','l'].includes(viewSize)) viewSize='m'; applyMode(); applySize();
-
-      // >>> adjusted MutationObserver: react only to add/remove of .lqp-item
-      const mo = new MutationObserver((mutations) => {
-        if (viewMode !== 'grid') return;
-
-        let needsRebuild = false;
-
-        for (const m of mutations) {
-          const check = (node) =>
-            node.nodeType === 1 &&
-            node.classList &&
-            node.classList.contains('lqp-item');
-
-          if ([...m.addedNodes].some(check) || [...m.removedNodes].some(check)) {
-            needsRebuild = true;
-            break;
+      function rebuildGrid(resetScroll=false){
+        const prevScroll=resetScroll?0:grid.scrollTop;
+        clearGrid();
+        if(viewMode!=='grid')return;
+        gridLife=new AbortController();
+        const signal=gridLife.signal;
+        const states=new Map();
+        const queue=[];
+        let loading=0;
+        const maxLoading=6;
+        function stopVideo(state){
+          if(!state.video)return;
+          const video=state.video;state.video=null;
+          video.pause();video.removeAttribute('src');video.load();video.remove();
+        }
+        function startVideo(tile,state){
+          if(signal.aborted||!state.visible||!state.hovered||document.hidden||state.record?.kind!=='video'||state.video)return;
+          const query=new URLSearchParams({key:state.key,name:state.name,ext:'auto',v:state.record.version});
+          const video=el('video',{class:'lqp-tile__img','aria-hidden':'true',muted:'',loop:'',playsinline:'',preload:'none'});
+          video.muted=true;video.defaultMuted=true;video.loop=true;video.playsInline=true;
+          video.style.pointerEvents='none';video.style.opacity='0';
+          video.addEventListener('loadeddata',()=>{if(state.video===video)video.style.opacity='1';},{once:true,signal});
+          video.addEventListener('error',()=>{if(state.video===video)stopVideo(state);},{once:true,signal});
+          state.video=video;
+          if(state.media?.isConnected)state.media.after(video);else tile.prepend(video);
+          video.src='/forge-promptlora-quickpick/preview?'+query;
+          video.play().catch(()=>{});
+        }
+        function imageLoaded(image,url){
+          return new Promise(resolve=>{
+            if(signal.aborted){resolve(false);return;}
+            let done=false;
+            const finish=ok=>{
+              if(done)return;done=true;
+              image.removeEventListener('load',onLoad);image.removeEventListener('error',onError);
+              signal.removeEventListener('abort',onAbort);
+              resolve(ok);
+            };
+            const onLoad=()=>finish(true),onError=()=>finish(false),onAbort=()=>finish(false);
+            image.addEventListener('load',onLoad,{once:true});image.addEventListener('error',onError,{once:true});
+            signal.addEventListener('abort',onAbort,{once:true});
+            image.src=url;
+          });
+        }
+        async function loadMedia(tile,state){
+          if(state.started||signal.aborted)return;
+          state.started=true;
+          try{
+            const manifest=await folderManifest(state.key);
+            if(signal.aborted||!tile.isConnected)return;
+            if(!state.visible){state.started=false;return;}
+            const record=Object.hasOwn(manifest,state.name)?manifest[state.name]:null;
+            state.record=record;
+            if(!record||!['video','image'].includes(record.kind)){tile.classList.add('lqp-tile--empty');return;}
+            if(record.kind==='video'){
+              tile.append(el('span',{class:'lqp-video-mark',title:'Video preview (hover to play)','aria-hidden':'true'},'▶'));
+            }
+            const query=new URLSearchParams({key:state.key,name:state.name,v:record.version});
+            const image=el('img',{class:'lqp-tile__img',alt:'',decoding:'async','aria-hidden':'true'});
+            image.style.pointerEvents='none';state.media=image;tile.prepend(image);
+            startVideo(tile,state);
+            let ok=await imageLoaded(image,'/forge-promptlora-quickpick/thumbnail?'+query);
+            if(!ok&&!signal.aborted&&record.kind==='image'){
+              // Rare unsupported formats / unwritable cache: retain the original.
+              query.set('ext','auto');ok=await imageLoaded(image,'/forge-promptlora-quickpick/preview?'+query);
+            }
+            if(!ok&&!signal.aborted){image.remove();state.media=null;tile.classList.add('lqp-tile--empty');}
+          }catch(_){if(!signal.aborted&&tile.isConnected)tile.classList.add('lqp-tile--empty');}
+        }
+        function pump(){
+          if(signal.aborted)return;
+          while(loading<maxLoading&&queue.length){
+            const tile=queue.shift(),state=states.get(tile);
+            if(!state)continue;
+            state.queued=false;
+            if(!state.visible||state.started)continue;
+            loading++;
+            loadMedia(tile,state).finally(()=>{loading--;pump();});
           }
         }
+        function enqueue(tile,state){
+          if(state.started||state.queued||signal.aborted)return;
+          state.queued=true;queue.push(tile);pump();
+        }
+        const observerAvailable=typeof IntersectionObserver!=='undefined';
+        if(observerAvailable)mediaObserver=new IntersectionObserver(entries=>{
+          for(const entry of entries){
+            const tile=entry.target,state=states.get(tile);if(!state||signal.aborted)continue;
+            state.visible=entry.isIntersecting&&entry.intersectionRatio>0;
+            if(state.visible){enqueue(tile,state);startVideo(tile,state);}
+            else stopVideo(state);
+          }
+        },{root:grid,threshold:0.01});
+        document.addEventListener('visibilitychange',()=>{
+          for(const [tile,state] of states){if(document.hidden)stopVideo(state);else startVideo(tile,state);}
+        },{signal});
+        function tileFromRow(r){
+          const name=r.dataset.name,key=r.dataset.folder||'',favKey=`${key}::${name}`;
+          const tile=el('button',{class:'lqp-tile',type:'button',title:name,dataset:{name,folder:key}});
+          const cap=el('div',{class:'lqp-tile__caption'},name);
+          const star=el('span',{class:'star',title:'Add to favorites / remove'},favorites.includes(favKey)?'★':'☆');
+          star.addEventListener('click',e=>{e.stopPropagation();toggleFavorite(favKey,star,r.querySelector('.star'));},{signal});
+          tile.addEventListener('click',()=>r.click(),{signal});
+          tile.addEventListener('contextmenu',event=>openContextMenu(event,{name,folder:key}),{signal});
+          const info=createInfoButton('lqp-tile-info');
+          info.addEventListener('click',e=>{e.stopPropagation();openLoraInfo({name,folder:key},wrapper,refreshMenuData);},{signal});
+          tile.append(cap,star,info);paintPicked(tile);grid.appendChild(tile);
+          const state={name,key,visible:!observerAvailable,started:false,queued:false,media:null,video:null,record:null,hovered:false};
+          states.set(tile,state);
+          tile.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'){state.hovered=true;startVideo(tile,state);}},{signal});
+          tile.addEventListener('pointerleave',()=>{state.hovered=false;stopVideo(state);},{signal});
+          if(mediaObserver)mediaObserver.observe(tile);else enqueue(tile,state);
+        }
+        const rows=list.querySelectorAll('.lqp-item[data-name]');
+        if(!rows.length)grid.append(el('div',{class:'lqp-item',style:{opacity:'0.6'}},'Empty'));
+        else rows.forEach(tileFromRow);
+        grid.scrollTop=prevScroll;
+      }
 
-        if (needsRebuild) rebuildGrid();
-      });
-      mo.observe(list, { childList:true, subtree:true });
-      // <<< end of change
+      btnList.onclick=()=>{viewMode='list';localStorage.setItem(MODE_KEY,'list');applyMode();clearGrid();};
+      btnGrid.onclick=()=>{viewMode='grid';localStorage.setItem(MODE_KEY,'grid');applyMode();rebuildGrid();};
+      btnS.onclick=()=>{viewSize='s';localStorage.setItem(SIZE_KEY,'s');applySize();};
+      btnM.onclick=()=>{viewSize='m';localStorage.setItem(SIZE_KEY,'m');applySize();};
+      btnL.onclick=()=>{viewSize='l';localStorage.setItem(SIZE_KEY,'l');applySize();};
+      if(!['list','grid'].includes(viewMode))viewMode='list';
+      if(!['s','m','l'].includes(viewSize))viewSize='m';
+      applyMode();applySize();
+      menu.append(left,right);
+      menuAnchor.append(menu);
 
-      menu.append(left, right);
-      wrapper.append(menu);
-
-      requestAnimationFrame(()=>{
-        const rect = menu.getBoundingClientRect();
-        const vw = document.documentElement.clientWidth;
-        if (rect.right > vw - 8){ menu.style.left = "auto"; menu.style.right = "0"; }
-      });
-
-      const folders = ["★ Favorites", ...Object.keys(State.folders||{})];
-      let current = (lastFolder && folders.includes(lastFolder)) ? lastFolder : (folders.includes("★ Favorites") && favorites.length ? "★ Favorites" : (folders.includes("") ? "" : folders[0] || ""));
-      let lastRenderKey = null;
-
-      function renderFolders() {
-        left.innerHTML = "";
-        folders.forEach((f) => {
-          const b = el("button", { class: "lqp-folder" + (f === current ? " active" : ""), type: "button" }, f || "(root)");
-          b.addEventListener("click", () => { current = f; lastFolder = f === "★ Favorites" ? lastFolder : f; localStorage.setItem(LS_KEYS.lastFolder, lastFolder); renderFolders(); renderLoras(); });
+      const folderKeys=()=>[FAVORITES_FOLDER,...Object.keys(State.folders||{})];
+      let current=restoreFolder(folderKeys(),readLastFolder(),favorites.length>0);
+      let lastRenderKey=null;
+      function toggleFavorite(k,...stars){
+        const index=favorites.indexOf(k);
+        if(index>=0)favorites.splice(index,1);else favorites.unshift(k);
+        syncFavorites();
+        const on=favorites.includes(k);
+        for(const star of stars)if(star)star.textContent=on?'★':'☆';
+        if(current===FAVORITES_FOLDER && !on)renderLoras();
+      }
+      function renderFolders(){
+        const previousScroll=left.scrollTop;
+        const folders=folderKeys();
+        if(!folders.includes(current))current=restoreFolder(folders,readLastFolder(),favorites.length>0);
+        left.replaceChildren();
+        let active=null;
+        folders.forEach(f=>{
+          const b=el("button",{class:"lqp-folder"+(f===current?" active":""),type:"button"},f||"(root)");
+          if(f===current)active=b;
+          b.addEventListener("click",()=>{current=f;saveLastFolder(f);renderFolders();renderLoras();});
           left.appendChild(b);
         });
+        left.scrollTop=previousScroll;
+        // Scroll only the folder pane, never the main Forge document.
+        if(active){
+          const r=active.getBoundingClientRect(), l=left.getBoundingClientRect();
+          if(r.top<l.top)left.scrollTop+=r.top-l.top;
+          else if(r.bottom>l.bottom)left.scrollTop+=r.bottom-l.bottom;
+        }
       }
 
       function listForFolder(folderKey){
-        if (folderKey === "★ Favorites"){
+        if (folderKey === FAVORITES_FOLDER){
           const items = [];
           favorites.forEach(k=>{
             const [fk, name] = k.split("::");
@@ -1284,6 +1515,15 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
         }
       }
 
+      function paintPicked(node){
+        const picked=catalogSelectionState(selected,{name:node.dataset.name,folder:node.dataset.folder||''});
+        node.dataset.picked=picked;
+        node.setAttribute('aria-pressed',String(picked==='selected'));
+      }
+      function refreshPicked(){
+        for(const node of menu.querySelectorAll('.lqp-item[data-name],.lqp-tile[data-name]'))paintPicked(node);
+      }
+      updateMenuSelection=refreshPicked;
       function renderLoras() {
         const q = (search.value || "").toLowerCase().trim();
         const scopeAll = allToggle.querySelector("input").checked;
@@ -1308,6 +1548,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
           list.append(el("div", { class: "lqp-item", style: { opacity: 0.6, cursor: "default" } }, "Empty"));
           lastRenderKey = curKey;
           list.scrollTop = sameContext ? prevScroll : 0;
+          rebuildGrid(!sameContext);
           return;
         }
 
@@ -1323,22 +1564,21 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
           row.insertBefore(info,star);
           row.addEventListener("click", (e) => {
             if (e.target === star){ 
-              const k = favKey;
-              const j = favorites.indexOf(k);
-              if (j>=0) favorites.splice(j,1); else favorites.unshift(k);
-              syncFavorites();
-              star.textContent = (favorites.includes(k) ? "★" : "☆");
+              toggleFavorite(favKey,star);
               return;
             }
-            const prefW = Number(State?.prefs?.[it.name]);
-            const defW = Number.isFinite(prefW) ? clamp(prefW, WEIGHT_MIN, WEIGHT_MAX) : 1.0;
-            const existing = Array.from(selected.keys()).find(n=>normalizeLoraName(n)===normalizeLoraName(it.name)||normalizeLoraName(n)===normalizeLoraName(it.folder?`${it.folder}/${it.name}`:it.name));
-            if(existing!==undefined){const old=selected.get(existing);old.on=true;}else selected.set(it.name, {w:defW,on:true});
-            lastFolder = current !== "★ Favorites" ? current : lastFolder;
-            localStorage.setItem(LS_KEYS.lastFolder, lastFolder);
+            // Read any pending external prompt edit before applying the selection.
+            syncFromPrompt(false);
+            lastCatalogName=selectCatalogLora(selected,it,State?.prefs?.[it.name]);
+            lastCatalogAction={version:VERSION,tab:tabForTheme,action:selected.has(lastCatalogName)?'add':'remove',requestedWeight:selected.get(lastCatalogName)?.w??null};
+            saveLastFolder(current);
             renderBox();
+            lastCatalogAction.appliedWeight=selected.get(lastCatalogName)?.w??null;
+            updateSelectionDiagnostic();
+            window._lqpLastSelection=lastCatalogAction;
           });
           row.addEventListener("contextmenu", (event) => openContextMenu(event, it));
+          paintPicked(row);
           list.appendChild(row);
           if (idx===0) row.dataset.first = "1";
         });
@@ -1349,24 +1589,27 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
           list.scrollTop = 0;
         }
         lastRenderKey = curKey;
+        rebuildGrid(!sameContext);
       }
 
       async function refreshNow(btn){
+        if(btn.disabled)return;
+        const revision=++catalogRevision;
         btn.disabled = true; const old = btn.textContent; btn.textContent = "…";
-        const [f, t, p] = await Promise.all([
-          fetchJSON("/forge-promptlora-quickpick/list"),
-          fetchJSON("/forge-promptlora-quickpick/triggers"),
-          fetchJSON("/forge-promptlora-quickpick/prefweights")
-        ]);
-        State.folders = f || {}; State.triggers = t || {}; State.prefs = p || {}; window._lqpImgVer = (window._lqpImgVer || 1) + 1;
-        btn.textContent = old; btn.disabled = false;
-        renderFolders(); renderLoras(); renderBox(false);
+        try{
+          const data=await fetchJSON("/forge-promptlora-quickpick/catalog",true);
+          if(revision!==catalogRevision)return;
+          State.folders=data.folders||{};State.triggers=data.triggers||{};State.prefs=data.prefs||{};window._lqpImgVer=Date.now();
+          manifestPromises.clear();
+          if(!life.signal.aborted){renderFolders();renderLoras();renderBox(false);}
+        }catch(e){if(!life.signal.aborted){btn.title='Refresh failed; try again';console.warn('LoRA Lite refresh:',e);}}
+        finally{btn.textContent=old;btn.disabled=false;}
       }
 
-      refreshMenuData = () => refreshNow(refreshBtn);
+      refreshMenuData=refreshCurrent;
 
       renderFolders(); renderLoras();
-      search.focus();
+      if(!window.matchMedia('(pointer:coarse)').matches)search.focus({preventScroll:true});
       search.addEventListener("input", renderLoras);
       const allInput = allToggle.querySelector("input");
       allInput.addEventListener("change", () => { 
@@ -1375,13 +1618,16 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       });
       refreshBtn.addEventListener("click", (e)=>{ e.stopPropagation(); refreshNow(refreshBtn); });
 
-      const onDoc = (e) => { if (!wrapper.contains(e.target)) { closeMenu(); document.removeEventListener("mousedown", onDoc); } };
-      setTimeout(() => document.addEventListener("mousedown", onDoc), 0);
+      const onDoc=e=>{if(!e.composedPath().includes(wrapper)&&!e.composedPath().some(n=>n?.id==='pl-info-overlay'))closeMenu();};
+      document.addEventListener("mousedown",onDoc,opts);
+      document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!infoDialog){closeMenu();box.focus({preventScroll:true});}},opts);
     }
 
     box.addEventListener("mousedown", (e) => {
-      if (e.target === box || e.target.classList.contains("lqp-placeholder")) openMenu();
+      if (e.target === box || e.target.classList.contains("lqp-placeholder")) {e.preventDefault();openMenu();}
     });
+
+    box.addEventListener("keydown",e=>{if(e.target===box&&(e.key==="Enter"||e.key===" ")){e.preventDefault();openMenu();}});
 
     // Keep colors synced with theme/preset changes even before user opens the menu.
     scheduleThemeSync();
@@ -1389,16 +1635,18 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     setTimeout(scheduleThemeSync, 200);
     setTimeout(scheduleThemeSync, 700);
     try{
-      const themeObserver = new MutationObserver(() => scheduleThemeSync());
+      const themeObserver = new MutationObserver(records=>{if(records.some(r=>!wrapper.contains(r.target)))scheduleThemeSync();});
       const headOrRoot = document.head || document.documentElement;
       themeObserver.observe(document.documentElement, { attributes:true, attributeFilter:["class","style","data-theme","data-mode"] });
       if (document.body) themeObserver.observe(document.body, { attributes:true, attributeFilter:["class","style","data-theme","data-mode"] });
-      if (headOrRoot) themeObserver.observe(headOrRoot, { childList:true, subtree:true });
-      wrapper._lqpThemeObserver = themeObserver;
+      if (headOrRoot)themeObserver.observe(headOrRoot,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['href','media','disabled']});
+      const root=app();
+      if(root&&root!==document&&root!==headOrRoot)themeObserver.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','data-theme','data-mode']});
+      wrapper._lqpThemeObserver=themeObserver;
     }catch(_){}
     try{
-      window.addEventListener("focus", scheduleThemeSync);
-      document.addEventListener("visibilitychange", scheduleThemeSync);
+      window.addEventListener("focus", scheduleThemeSync,{signal:themeLife.signal});
+      document.addEventListener("visibilitychange", scheduleThemeSync,{signal:themeLife.signal});
     }catch(_){}
 
     syncFromPrompt(false);
@@ -1414,12 +1662,17 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     return null;
   }
   function place(wrapper, tab){
-    let pref = (tab==="img2img") ? "img2img" : "txt2img";
-    let negRow = qs(`#${pref}_neg_prompt_row`);
-    let negTextarea = qs(`#${pref}_neg_prompt textarea`);
-    if (negRow){ const container = findPromptContainerFrom(negRow); if (container){ negRow.insertAdjacentElement("afterend", wrapper); wrapper.style.gridColumn = "1 / -1"; return true; } }
-    if (negTextarea){ const container = findPromptContainerFrom(negTextarea); if (container){ let block = negTextarea.closest(".gradio-row, .block, .form") || container; block.insertAdjacentElement("afterend", wrapper); wrapper.style.gridColumn = "1 / -1"; return true; } }
-    const pos = qs(`#${pref}_prompt`); const neg = qs(`#${pref}_neg_prompt`); const ca = findPromptContainerFrom(neg) || findPromptContainerFrom(pos) || app(); ca.insertAdjacentElement("beforeend", wrapper); wrapper.style.gridColumn = "1 / -1"; return true;
+    const pref=tab==="img2img"?"img2img":"txt2img";
+    const container=qs(`#${pref}_prompt_container`);
+    if(!container)return false;
+    const negRow=qs(`#${pref}_neg_prompt_row`);
+    const neg=qs(`#${pref}_neg_prompt textarea`);
+    const anchor=negRow||neg?.closest(".gradio-row, .block, .form")||qs(`#${pref}_neg_prompt`);
+    // Preserve the established position immediately after the negative prompt;
+    // never insert a sibling outside the actual prompt container.
+    if(anchor&&anchor!==container&&container.contains(anchor))anchor.insertAdjacentElement("afterend",wrapper);
+    else container.append(wrapper);
+    wrapper.style.gridColumn="1 / -1";return true;
   }
 
   function buildAugmentedPrompt(original, selected){
@@ -1529,29 +1782,29 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
     }, true);
   }
 
-  if (window.__LQP_TEST__) window._lqpTest = { buildAugmentedPrompt, augmentPromptTextareas, isHiresActionElement };
+  if (window.__LQP_TEST__) window._lqpTest = { buildAugmentedPrompt, augmentPromptTextareas, isHiresActionElement, initialWeight, selectCatalogLora, catalogSelectionState, restoreFolder };
 
+  let mounting=false;
   async function mount() {
+    if(mounting)return;
+    mounting=true;
     const tick = async () => {
       const hasTxt = !!qs("#txt2img_prompt_container");
       const hasImg = !!qs("#img2img_prompt_container");
-      if (!hasTxt && !hasImg) { setTimeout(tick, 200); return; }
+      if (!hasTxt && !hasImg) { setTimeout(mount, 200); return; }
       const needData = !window._lqpDataLoaded;
       if (needData){
-        const [f, t0, p] = await Promise.all([
-          fetchJSON("/forge-promptlora-quickpick/list"),
-          fetchJSON("/forge-promptlora-quickpick/triggers"),
-          fetchJSON("/forge-promptlora-quickpick/prefweights")
-        ]);
-        State.folders = f || {}; State.triggers = t0 || {}; State.prefs = p || {};
-        window._lqpDataLoaded = true;
+        try{
+          const data=await fetchJSON("/forge-promptlora-quickpick/catalog",true);
+          State.folders=data.folders||{};State.triggers=data.triggers||{};State.prefs=data.prefs||{};window._lqpDataLoaded=true;
+        }catch(e){setTimeout(mount,1000);return;}
       }
-      if (hasTxt && !document.getElementById(EXT_ID)) {
+      if (hasTxt && !qs("#"+EXT_ID)) {
         const { wrapper, getSelected } = createUI(EXT_ID);
         place(wrapper, "txt2img");
         (window._lqpGetSelected || (window._lqpGetSelected={})).txt2img = getSelected;
       }
-      if (hasImg && !document.getElementById(EXT_ID_IMG2IMG)) {
+      if (hasImg && !qs("#"+EXT_ID_IMG2IMG)) {
         const { wrapper, getSelected } = createUI(EXT_ID_IMG2IMG);
         place(wrapper, "img2img");
         (window._lqpGetSelected || (window._lqpGetSelected={})).img2img = getSelected;
@@ -1559,7 +1812,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
       // No temporary generation-time prompt mutations.
 
     };
-    tick();
+    try { await tick(); } finally { mounting=false; }
   }
   document.addEventListener("DOMContentLoaded", () => setTimeout(mount, 300));
   document.addEventListener("click", () => setTimeout(mount, 300));
@@ -1579,9 +1832,9 @@ if(typeof module!=='undefined'&&module.exports)module.exports={plParse,plWeight,
 
 ;(function(){try{if(!document.getElementById('lqp-ui-tweaks')){var s=document.createElement('style');s.id='lqp-ui-tweaks';s.textContent='/* UI tweaks: taller box + tighter action buttons */\n#lora-quickpick .lqp-box{ min-height:48px; padding-top:.45rem; padding-bottom:.45rem; }\n#lora-quickpick .lqp-actions{ top:4px; }\n#lora-quickpick .lqp-actions .lqp-btn{ padding:.12rem .38rem; font-size:.9rem; line-height:1; border-radius:.5rem; }\n#lora-quickpick .lqp-btn{ /* general buttons a bit tighter too */ padding:.18rem .48rem; }';document.head.appendChild(s);} }catch(_){}})();
 
-;(function(){try{if(!document.getElementById('lqp-layout-tweaks')){var s=document.createElement('style');s.id='lqp-layout-tweaks';s.textContent='/* Layout tweaks: narrower left, wider right, taller menu */\n#lora-quickpick .lqp-left{ width:200px !important; }\n#lora-quickpick .lqp-right{ flex:1 1 auto; }\n#lora-quickpick .lqp-menu{ max-height:640px !important; height:520px !important; }\n#lora-quickpick .lqp-grid, #lora-quickpick .lqp-list{ max-height:calc(100% - 56px) !important; }';document.head.appendChild(s);}}catch(_){}})();
+;(function(){try{if(!document.getElementById('lqp-layout-tweaks')){var s=document.createElement('style');s.id='lqp-layout-tweaks';s.textContent='/* Layout tweaks: narrower left, wider right, taller menu */\n#lora-quickpick .lqp-left{ width:200px !important; }\n#lora-quickpick .lqp-right{ flex:1 1 auto; }\n';document.head.appendChild(s);}}catch(_){}})();
 
-;(function(){try{if(!document.getElementById('lqp-width-tweak')){var s=document.createElement('style');s.id='lqp-width-tweak';s.textContent='/* Widen the dropdown/menu to full container width */\n#lora-quickpick .lqp-menu{ left:0 !important; right:0 !important; width:auto !important; }\n#lora-quickpick .lqp-right{ min-width:0 !important; }';document.head.appendChild(s);}}catch(_){}})();
+;(function(){try{if(!document.getElementById('lqp-width-tweak')){var s=document.createElement('style');s.id='lqp-width-tweak';s.textContent='/* Widen the dropdown/menu to full container width */\n#lora-quickpick .lqp-right{ min-width:0 !important; }';document.head.appendChild(s);}}catch(_){}})();
 
 ;(function(){try{if(!document.getElementById('lqp-actions-tweak')){var s=document.createElement('style');s.id='lqp-actions-tweak';s.textContent='/* Actions bar: bigger icons, tighter compact spacing, centered vertically */\n#lora-quickpick .lqp-box{ min-height:48px; }\n#lora-quickpick .lqp-actions{ display:flex !important; align-items:center; gap:.25rem; top:6px !important; }\n#lora-quickpick .lqp-actions .lqp-btn{ margin:0; padding:.16rem .38rem; font-size:1.06rem; line-height:1; }\n#lora-quickpick .lqp-actions .lqp-btn .lqp-ico{ font-size:1.06rem; line-height:1; }';document.head.appendChild(s);}}catch(_){}})();
 

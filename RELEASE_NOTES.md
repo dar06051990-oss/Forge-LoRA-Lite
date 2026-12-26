@@ -1,3 +1,29 @@
+# Forge LoRA Lite v1.0.3
+
+## Interface
+
+- The manager always opens directly beneath the selected LoRA field and scrolls with the Forge page, including when chips wrap; it no longer flips above or sticks to the viewport.
+- Highlight selected LoRAs in both list and gallery. Click an active model again to remove its tag and associated triggers; clicking a disabled selection re-enables it.
+- A dedicated close button keeps the prompt and all selected LoRAs intact.
+- Automatic theme synchronization, better popup/list scroll behavior, and restoration of the last folder (including Favorites and the root folder).
+- New LoRAs with no meaningful preferred weight default to 1.0, including previously disabled zero-weight chips. Manual and saved preset weights remain supported.
+
+## Faster preview loading
+
+- Generate and reuse local WebP thumbnails (up to 384 px).
+- Only request visible thumbnails, with bounded parallel loading. One preview manifest per folder per open manager and one initial catalog request instead of three metadata walks.
+- Use static image/first-frame posters for MP4/WebM and play the original on hover only. FFmpeg is optional; no automatic downloads.
+- Local source-versioned cache with automatic pruning; refreshed when reopening the manager or refreshing the catalog. Original media and LoRA model files are not changed.
+
+Existing favorites, presets, metadata formats and storage keys are preserved. No new required packages for an existing Forge installation. First preview loading creates thumbnails; subsequent visits reuse them.
+
+## Русский
+
+- Менеджер всегда снизу строки LoRA Lite и прокручивается вместе со страницей.
+- Подсветка выбранных LoRA, повторный клик для удаления, отдельный крестик закрытия.
+- Ускорение превью с помощью WebP-кэша, один список превью на папку, приоритет видимых карточек.
+- Видео проигрывается при наведении. Прежние настройки, избранное, пресеты, базовый вес 1.0 и синхронизация темы сохранены.
+
 # Forge LoRA Lite v1.0.1 (test patch)
 
 - Fix missing Save and Cancel buttons when host styles hide native HTML footer elements.
